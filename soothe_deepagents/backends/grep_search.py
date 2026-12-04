@@ -18,7 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from soothe_deepagents.backends.protocol import DEFAULT_GREP_TIMEOUT
-from soothe_deepagents.backends.utils import compile_grep_include_glob
+from soothe_deepagents.backends.utils import compile_grep_include_glob, normalize_grep_patterns
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +65,7 @@ def reset_rg_bin_cache() -> None:
 
 
 def ripgrep_search(  # noqa: C901, PLR0912, PLR0915
-    pattern: str,
+    pattern: str | list[str],
     base_full: Path,
     include_glob: str | None,
     *,
@@ -74,8 +74,10 @@ def ripgrep_search(  # noqa: C901, PLR0912, PLR0915
 ) -> tuple[dict[str, list[tuple[int, str]]] | None, bool]:
     """Search using ripgrep with fixed-string (literal) mode.
 
+    A line matches when it contains ANY of the patterns (`-e` per pattern).
+
     Args:
-        pattern: Literal string to search for (unescaped).
+        pattern: Literal pattern, or list of literal patterns (OR, unescaped).
         base_full: Resolved base path to search in.
         include_glob: Optional glob pattern to filter files.
         path_formatter: Maps each match path to a result key (or ``None`` to skip).
@@ -89,7 +91,10 @@ def ripgrep_search(  # noqa: C901, PLR0912, PLR0915
     if rg_path is None:
         return None, False
 
+    patterns = normalize_grep_patterns(pattern)
     cmd = [rg_path, "--json", "-F"]  # -F enables fixed-string (literal) mode
+    for entry in patterns:
+        cmd.extend(["-e", entry])
     if include_glob:
         cmd.extend(["--glob", include_glob])
     # When rg is given an absolute search path, directory-component
@@ -98,10 +103,10 @@ def ripgrep_search(  # noqa: C901, PLR0912, PLR0915
     # use `.` as the search path so `--glob` resolves correctly.
     rg_cwd: str | None = None
     if base_full.is_dir():
-        cmd.extend(["--", pattern, "."])
+        cmd.extend(["--", "."])
         rg_cwd = str(base_full)
     else:
-        cmd.extend(["--", pattern, str(base_full)])
+        cmd.extend(["--", str(base_full)])
 
     truncated = False
     try:
@@ -185,7 +190,7 @@ def ripgrep_search(  # noqa: C901, PLR0912, PLR0915
 
 
 def python_search(  # noqa: C901, PLR0912, PLR0915
-    pattern: str,
+    pattern: str | list[str],
     base_full: Path,
     include_glob: str | None,
     *,
@@ -197,8 +202,11 @@ def python_search(  # noqa: C901, PLR0912, PLR0915
 ) -> tuple[dict[str, list[tuple[int, str]]], bool, str | None]:
     """Fallback search using Python when ripgrep is unavailable.
 
+    A line matches when it contains ANY of the patterns (substring match,
+    not regex); each line is reported once even when several patterns hit.
+
     Args:
-        pattern: Literal string to search for (substring match, not regex).
+        pattern: Literal pattern, or list of literal patterns (OR).
         base_full: Resolved base path to search in.
         include_glob: Optional glob pattern to filter files by name.
         path_formatter: Maps each file path to a result key (or ``None`` to skip).
@@ -212,6 +220,7 @@ def python_search(  # noqa: C901, PLR0912, PLR0915
     """
     deadline = time.monotonic() + timeout
     glob_matcher = compile_grep_include_glob(include_glob) if include_glob else None
+    patterns = normalize_grep_patterns(pattern)
 
     results: dict[str, list[tuple[int, str]]] = {}
     file_errors: list[str] = []
@@ -271,7 +280,7 @@ def python_search(  # noqa: C901, PLR0912, PLR0915
                         if line_num % 2048 == 0 and time.monotonic() > deadline:
                             _log_timeout()
                             return results, True, None
-                        if pattern not in raw_line:
+                        if not any(p in raw_line for p in patterns):
                             continue
                         line = raw_line.rstrip("\n")
                         results.setdefault(virt_path, []).append((line_num, line))

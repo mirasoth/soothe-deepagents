@@ -316,11 +316,11 @@ class StateBackend(BackendProtocol):
 
     def grep(
         self,
-        pattern: str,
+        pattern: str | list[str],
         path: str | None = None,
         glob: str | None = None,
     ) -> GrepResult:
-        """Search state files for a literal text pattern."""
+        """Search state files for a literal text pattern (or any of a list)."""
         files = self._read_files()
         return grep_matches_from_files(files, pattern, path if path is not None else "/", glob)
 

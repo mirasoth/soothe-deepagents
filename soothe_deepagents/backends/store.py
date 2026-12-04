@@ -624,11 +624,11 @@ class StoreBackend(BackendProtocol):
 
     def grep(
         self,
-        pattern: str,
+        pattern: str | list[str],
         path: str | None = None,
         glob: str | None = None,
     ) -> GrepResult:
-        """Search store files for a literal text pattern."""
+        """Search store files for a literal text pattern (or any of a list)."""
         store = self._get_store()
         namespace = self._get_namespace()
         items = self._search_store_paginated(store, namespace)

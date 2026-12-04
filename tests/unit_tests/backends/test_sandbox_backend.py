@@ -468,14 +468,14 @@ def test_grep_passes_glob_include() -> None:
 
 def test_build_grep_cmd_uses_grep_include_for_basename_glob() -> None:
     """Basename-only globs (no slash) use GNU grep --include."""
-    cmd = _build_grep_cmd("needle", "/test", "*.py")
+    cmd = _build_grep_cmd(["needle"], "/test", "*.py")
     assert "--include='*.py'" in cmd
     assert "python3" not in cmd
 
 
 def test_build_grep_cmd_routes_slash_glob_to_python_template() -> None:
     """Slash-containing globs use the Python template, not grep --include."""
-    cmd = _build_grep_cmd("needle", "/test", "src/**/*.py")
+    cmd = _build_grep_cmd(["needle"], "/test", "src/**/*.py")
     assert "python3" in cmd
     assert "--include=" not in cmd
     # Raw parameters must not appear in the command...
@@ -484,13 +484,13 @@ def test_build_grep_cmd_routes_slash_glob_to_python_template() -> None:
     # ...because each is base64-encoded. Assert the encodings are actually
     # present (a bare absence check passes vacuously if a param is dropped).
     assert base64.b64encode(b"src/**/*.py").decode("ascii") in cmd
-    assert base64.b64encode(b"needle").decode("ascii") in cmd
+    assert base64.b64encode(json.dumps(["needle"]).encode("utf-8")).decode("ascii") in cmd
     assert base64.b64encode(b"/test").decode("ascii") in cmd
 
 
 def test_build_grep_cmd_routes_simple_slash_glob_to_python_template() -> None:
     """A simple slash glob (no **) also uses the Python template."""
-    cmd = _build_grep_cmd("needle", None, "src/*.py")
+    cmd = _build_grep_cmd(["needle"], None, "src/*.py")
     assert "python3" in cmd
     assert "--include=" not in cmd
     # path=None falls back to ".", which must be base64-encoded like the rest.
@@ -505,16 +505,23 @@ def test_build_grep_cmd_slash_glob_does_not_mask_errors() -> None:
     legitimate no-match, so `|| true` would only mask genuine crashes and
     reintroduce the silent-zero-results failure this route exists to fix.
     """
-    cmd = _build_grep_cmd("needle", "/test", "src/**/*.py")
+    cmd = _build_grep_cmd(["needle"], "/test", "src/**/*.py")
     assert "|| true" not in cmd
 
 
 def test_build_grep_cmd_no_glob_uses_grep() -> None:
     """No glob falls through to the plain grep command."""
-    cmd = _build_grep_cmd("needle", "/test", None)
+    cmd = _build_grep_cmd(["needle"], "/test", None)
     assert "grep" in cmd
     assert "--include=" not in cmd
     assert "python3" not in cmd
+
+
+def test_build_grep_cmd_multiple_patterns_use_separate_e_flags() -> None:
+    """Each list entry becomes its own `-e` argument (GNU grep OR semantics)."""
+    cmd = _build_grep_cmd(["alpha", "beta"], "/test", None)
+    assert "-e alpha" in cmd
+    assert "-e beta" in cmd
 
 
 def test_grep_slash_glob_returns_matches_from_python_template() -> None:
@@ -548,7 +555,7 @@ def test_grep_slash_glob_empty_results() -> None:
 def test_grep_path_glob_template_no_shell_injection() -> None:
     """The Python path-glob template base64-encodes all parameters."""
     malicious_glob = "src/x' ; echo injected ; #"
-    cmd = _build_grep_cmd("needle", "/test", malicious_glob)
+    cmd = _build_grep_cmd(["needle"], "/test", malicious_glob)
     # The raw glob must not appear in the command — only its base64 encoding.
     assert malicious_glob not in cmd
     assert "echo injected" not in cmd
@@ -1457,7 +1464,7 @@ def test_glob_script_rejects_traversal_pattern(tmp_path: Path) -> None:
 # the silent-zero-results class this route exists to fix.
 
 
-def _run_grep_glob_script(path: Path, pattern: str, glob: str) -> subprocess.CompletedProcess[str]:
+def _run_grep_glob_script(path: Path, pattern: str | list[str], glob: str) -> subprocess.CompletedProcess[str]:
     """Execute the formatted `_GREP_PATH_GLOB_TEMPLATE` script directly.
 
     Extracts the inline `python3 -c` body from the command `_build_grep_cmd`
@@ -1466,7 +1473,8 @@ def _run_grep_glob_script(path: Path, pattern: str, glob: str) -> subprocess.Com
     assert on both stdout and the exit code — the template's error-surfacing
     contract depends on a non-zero exit propagating rather than being masked.
     """
-    cmd = _build_grep_cmd(pattern, str(path), glob)
+    patterns = [pattern] if isinstance(pattern, str) else pattern
+    cmd = _build_grep_cmd(patterns, str(path), glob)
     _, _, tail = cmd.partition('python3 -c "')
     script, _, _ = tail.rpartition('"')
     return subprocess.run(  # noqa: S603  # script is the project's own _GREP_PATH_GLOB_TEMPLATE, not user input
@@ -1533,6 +1541,21 @@ def test_grep_glob_script_terminates_records_end_to_end(tmp_path: Path) -> None:
         str(tmp_path / "src" / "a.py"),
         str(tmp_path / "src" / "b.py"),
     }
+
+
+def test_grep_glob_script_matches_any_of_multiple_patterns(tmp_path: Path) -> None:
+    """The template matches a line containing ANY of the decoded pattern list."""
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("alpha here\nbeta here\ngamma here\n")
+
+    proc = _run_grep_glob_script(tmp_path, ["alpha", "beta"], "src/*.py")
+
+    assert proc.returncode == 0
+    records = _parse_script_records(proc.stdout)
+    assert [(r[0], r[2]) for r in records] == [
+        (str(tmp_path / "src" / "a.py"), "alpha here"),
+        (str(tmp_path / "src" / "a.py"), "beta here"),
+    ]
 
 
 def test_grep_glob_script_strips_leading_slash(tmp_path: Path) -> None:

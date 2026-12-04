@@ -36,7 +36,7 @@ from langgraph.channels.delta import DeltaChannel
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.runtime import Runtime
 from langgraph.types import Command
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from soothe_deepagents.backends import CompositeBackend, FilesystemBackend, LocalShellBackend, StateBackend
 from soothe_deepagents.backends.composite import _route_for_path
@@ -60,6 +60,7 @@ from soothe_deepagents.backends.sandbox import BaseSandbox
 from soothe_deepagents.backends.utils import (
     _GLOB_WILDCARD_CHARS,
     _VIDEO_EXTRA_EXTENSIONS,
+    MAX_GREP_PATTERNS,
     MAX_VIDEO_INPUT_BYTES,
     FileType,
     _get_file_type,
@@ -572,7 +573,7 @@ def _filter_grep_matches_by_permission(
 def _format_grep_tool_result(
     result: GrepResult,
     output_mode: Literal["files_with_matches", "content", "count"],
-    pattern: str,
+    pattern: str | list[str],
     *,
     backend_had_matches: bool,
 ) -> tuple[str, Literal["success", "error"]]:
@@ -912,7 +913,28 @@ class GlobSchema(BaseModel):
 class GrepSchema(BaseModel):
     """Input schema for the `grep` tool."""
 
-    pattern: str = Field(description="Text pattern to search for (literal string, not regex).")
+    pattern: str | list[str] = Field(
+        description=(
+            "Text pattern to search for (literal string, not regex). Pass a string, "
+            f"or a list of 1-{MAX_GREP_PATTERNS} strings to match ANY of them in one call."
+        )
+    )
+
+    @field_validator("pattern")
+    @classmethod
+    def _validate_pattern(cls, value: str | list[str]) -> str | list[str]:
+        """Reject empty or oversized pattern lists."""
+        if isinstance(value, list):
+            if not value:
+                empty_error = "pattern list must not be empty"
+                raise ValueError(empty_error)
+            if len(value) > MAX_GREP_PATTERNS:
+                cap_error = f"at most {MAX_GREP_PATTERNS} patterns per grep call"
+                raise ValueError(cap_error)
+            if any(not isinstance(p, str) or not p for p in value):
+                entry_error = "each pattern entry must be a non-empty string"
+                raise ValueError(entry_error)
+        return value
 
     path: str | None = Field(default=None, description="Directory to search in. Defaults to current working directory.")
 
@@ -1077,12 +1099,13 @@ Returns matching files or content based on output_mode. The pattern is matched
 verbatim: regex metacharacters are treated as ordinary characters, NOT operators.
 
 Do NOT pass a regex. In particular:
-- To match any of several strings, run a SEPARATE grep for each one. There is no
-  `|` alternation: `grep(pattern="foo|bar")` looks for the literal text "foo|bar".
+- To match any of several strings in one call, pass a list of literal patterns
+  (any-of semantics, max 8): `grep(pattern=["foo", "bar"])`.
 - Do not use wildcards (`.*`) or escapes (`\\.`); they match those characters literally.{execute_fallback}
 
 Examples:
 - Search all files: `grep(pattern="TODO")`
+- Search several alternatives at once: `grep(pattern=["todo", "fixme"])`
 - Search Python files only: `grep(pattern="import", glob="*.py")`
 - Show matching lines: `grep(pattern="error", output_mode="content")`
 - Literal special chars are fine: `grep(pattern="def __init__(self):")`"""
@@ -3243,7 +3266,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
         tool_description = self._grep_tool_description(include_execution=True)
 
         def sync_grep(
-            pattern: str,
+            pattern: str | list[str],
             runtime: ToolRuntime[None, FilesystemState],
             path: str | None = None,
             glob: str | None = None,
@@ -3287,7 +3310,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             )
 
         async def async_grep(
-            pattern: str,
+            pattern: str | list[str],
             runtime: ToolRuntime[None, FilesystemState],
             path: str | None = None,
             glob: str | None = None,

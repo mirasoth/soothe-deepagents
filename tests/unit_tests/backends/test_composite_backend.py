@@ -313,6 +313,27 @@ def _merge_composite() -> tuple[CompositeBackend, StoreBackend, StoreBackend]:
     return comp, default, routed
 
 
+def test_composite_grep_forwards_pattern_list_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A list pattern reaches the routed backend verbatim (no string coercion)."""
+    mem_store = InMemoryStore()
+    default = StoreBackend(store=mem_store, namespace=lambda _rt: ("default",))
+    routed = StoreBackend(store=mem_store, namespace=lambda _rt: ("filesystem",))
+    comp = CompositeBackend(default=default, routes={"/memories/": routed})
+
+    seen: list[object] = []
+    monkeypatch.setattr(
+        routed,
+        "grep",
+        lambda pattern, *_a, **_k: seen.append(pattern) or GrepResult(matches=[{"path": "/notes.txt", "line": 1, "text": "hit"}]),
+    )
+
+    result = comp.grep(["alpha", "beta"], path="/memories/")
+
+    assert seen == [["alpha", "beta"]]
+    assert result.error is None
+    assert result.matches and result.matches[0]["path"] == "/memories/notes.txt"
+
+
 @pytest.mark.parametrize(
     ("default_truncated", "route_truncated", "expected"),
     [(True, False, True), (False, True, True), (False, False, False), (True, True, True)],

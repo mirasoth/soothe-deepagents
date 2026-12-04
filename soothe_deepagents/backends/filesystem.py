@@ -56,6 +56,7 @@ from soothe_deepagents.backends.utils import (
     _get_backend_read_file_type,
     check_empty_content,
     compile_recursive_glob,
+    normalize_grep_patterns,
     perform_string_replacement,
 )
 
@@ -771,22 +772,27 @@ class FilesystemBackend(BackendProtocol):
 
     def grep(
         self,
-        pattern: str,
+        pattern: str | list[str],
         path: str | None = None,
         glob: str | None = None,
     ) -> GrepResult:
-        """Search for a literal text pattern in files.
+        """Search for literal text patterns in files.
 
-        Uses ripgrep if available, falling back to Python search.
+        Uses ripgrep if available, falling back to Python search. A line
+        matches when it contains ANY of the patterns.
 
         Args:
-            pattern: Literal string to search for (NOT regex).
+            pattern: Literal pattern, or list of literal patterns (OR; NOT regex).
             path: Directory or file path to search in. Defaults to current directory.
             glob: Optional glob pattern to filter which files to search.
 
         Returns:
             `GrepResult` with matches or error.
         """
+        try:
+            patterns = normalize_grep_patterns(pattern)
+        except ValueError as e:
+            return GrepResult(error=str(e), matches=[])
         # Resolve base path
         try:
             base_full = self._resolve_path(path or ".")
@@ -804,11 +810,11 @@ class FilesystemBackend(BackendProtocol):
             return GrepResult(error=f"Error searching path '{search_path}': {e}", matches=[])
 
         # Try ripgrep first (with -F flag for literal search)
-        results, truncated = self.ripgrep_search(pattern, base_full, glob)
+        results, truncated = self.ripgrep_search(patterns, base_full, glob)
         partial_error: str | None = None
         if results is None:
-            # Python fallback does literal substring matching on the raw pattern.
-            results, truncated, partial_error = self.python_search(pattern, base_full, glob)
+            # Python fallback does literal substring matching on the raw patterns.
+            results, truncated, partial_error = self.python_search(patterns, base_full, glob)
 
         matches: list[GrepMatch] = []
         for fpath, items in results.items():
@@ -818,7 +824,7 @@ class FilesystemBackend(BackendProtocol):
 
     def ripgrep_search(
         self,
-        pattern: str,
+        pattern: str | list[str],
         base_full: Path,
         include_glob: str | None,
     ) -> tuple[dict[str, list[tuple[int, str]]] | None, bool]:
@@ -836,7 +842,7 @@ class FilesystemBackend(BackendProtocol):
 
     def python_search(
         self,
-        pattern: str,
+        pattern: str | list[str],
         base_full: Path,
         include_glob: str | None,
         *,

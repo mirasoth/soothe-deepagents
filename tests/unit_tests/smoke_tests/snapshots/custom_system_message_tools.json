@@ -348,7 +348,7 @@
   },
   {
     "function": {
-      "description": "Search for a LITERAL text pattern across files (NOT regex).\n\nReturns matching files or content based on output_mode. The pattern is matched\nverbatim: regex metacharacters are treated as ordinary characters, NOT operators.\n\nDo NOT pass a regex. In particular:\n- To match any of several strings, run a SEPARATE grep for each one. There is no\n  `|` alternation: `grep(pattern=\"foo|bar\")` looks for the literal text \"foo|bar\".\n- Do not use wildcards (`.*`) or escapes (`\\.`); they match those characters literally.\n\nExamples:\n- Search all files: `grep(pattern=\"TODO\")`\n- Search Python files only: `grep(pattern=\"import\", glob=\"*.py\")`\n- Show matching lines: `grep(pattern=\"error\", output_mode=\"content\")`\n- Literal special chars are fine: `grep(pattern=\"def __init__(self):\")`",
+      "description": "Search for a LITERAL text pattern across files (NOT regex).\n\nReturns matching files or content based on output_mode. The pattern is matched\nverbatim: regex metacharacters are treated as ordinary characters, NOT operators.\n\nDo NOT pass a regex. In particular:\n- To match any of several strings in one call, pass a list of literal patterns\n  (any-of semantics, max 8): `grep(pattern=[\"foo\", \"bar\"])`.\n- Do not use wildcards (`.*`) or escapes (`\\.`); they match those characters literally.\n\nExamples:\n- Search all files: `grep(pattern=\"TODO\")`\n- Search several alternatives at once: `grep(pattern=[\"todo\", \"fixme\"])`\n- Search Python files only: `grep(pattern=\"import\", glob=\"*.py\")`\n- Show matching lines: `grep(pattern=\"error\", output_mode=\"content\")`\n- Literal special chars are fine: `grep(pattern=\"def __init__(self):\")`",
       "name": "grep",
       "parameters": {
         "properties": {
@@ -387,8 +387,18 @@
             "description": "Directory to search in. Defaults to current working directory."
           },
           "pattern": {
-            "description": "Text pattern to search for (literal string, not regex).",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            ],
+            "description": "Text pattern to search for (literal string, not regex). Pass a string, or a list of 1-8 strings to match ANY of them in one call."
           }
         },
         "required": [

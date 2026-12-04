@@ -9,11 +9,13 @@ from pydantic import TypeAdapter
 from soothe_deepagents.backends.protocol import FileData, ReadResult
 from soothe_deepagents.backends.utils import (
     _EXTENSION_TO_FILE_TYPE,
+    MAX_GREP_PATTERNS,
     _get_backend_read_file_type,
     _get_file_type,
     _glob_search_files,
     _looks_like_regex,
     grep_matches_from_files,
+    normalize_grep_patterns,
     perform_string_replacement,
     regex_literal_hint,
     slice_read_response,
@@ -73,6 +75,40 @@ class TestLooksLikeRegex:
 
     def test_hint_absent_for_literal(self) -> None:
         assert regex_literal_hint("plain text") is None
+
+    def test_hint_checks_every_list_entry(self) -> None:
+        assert regex_literal_hint(["plain", "foo|bar"]) is not None
+        assert regex_literal_hint(["plain", "also plain"]) is None
+
+
+class TestNormalizeGrepPatterns:
+    """`normalize_grep_patterns` maps the grep pattern arg to a literal list."""
+
+    def test_string_becomes_single_entry_list(self) -> None:
+        assert normalize_grep_patterns("TODO") == ["TODO"]
+
+    def test_list_passes_through(self) -> None:
+        assert normalize_grep_patterns(["foo", "bar"]) == ["foo", "bar"]
+
+    def test_empty_list_rejected(self) -> None:
+        with pytest.raises(ValueError, match="at least one"):
+            normalize_grep_patterns([])
+
+    def test_empty_entry_rejected(self) -> None:
+        with pytest.raises(ValueError, match="non-empty"):
+            normalize_grep_patterns(["foo", ""])
+
+    def test_non_string_entry_rejected(self) -> None:
+        with pytest.raises(ValueError, match="non-empty"):
+            normalize_grep_patterns(["foo", 3])  # type: ignore[list-item]
+
+    def test_over_cap_rejected(self) -> None:
+        with pytest.raises(ValueError, match=f"at most {MAX_GREP_PATTERNS}"):
+            normalize_grep_patterns(["p"] * (MAX_GREP_PATTERNS + 1))
+
+    def test_cap_accepted(self) -> None:
+        patterns = ["p"] * MAX_GREP_PATTERNS
+        assert normalize_grep_patterns(patterns) == patterns
 
 
 class TestToPosixPath:

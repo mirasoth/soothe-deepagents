@@ -362,7 +362,7 @@ class CompositeBackend(BackendProtocol):
 
     def grep(
         self,
-        pattern: str,
+        pattern: str | list[str],
         path: str | None = None,
         glob: str | None = None,
     ) -> GrepResult:
@@ -373,7 +373,8 @@ class CompositeBackend(BackendProtocol):
         default backend.
 
         Args:
-            pattern: Literal text to search for (NOT regex).
+            pattern: Literal text to search for (NOT regex), or a list of
+                1-8 literal strings to match ANY of them.
             path: Directory to search. None searches all backends.
             glob: Glob pattern to filter files (e.g., `"*.py"`, `"**/*.txt"`).
 
@@ -428,7 +429,7 @@ class CompositeBackend(BackendProtocol):
 
     async def agrep(
         self,
-        pattern: str,
+        pattern: str | list[str],
         path: str | None = None,
         glob: str | None = None,
     ) -> GrepResult:

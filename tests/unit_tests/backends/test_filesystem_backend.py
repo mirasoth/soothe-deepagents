@@ -647,6 +647,44 @@ def test_grep_literal_search_with_special_chars(tmp_path: Path, pattern: str, ex
     assert any(expected_file in m["path"] for m in matches), f"Pattern '{pattern}' not found in {expected_file}"
 
 
+def test_grep_multiple_patterns_or_semantics(tmp_path: Path) -> None:
+    """A list pattern matches lines containing ANY entry (rg or fallback)."""
+    (tmp_path / "a.txt").write_text("alpha here\n")
+    (tmp_path / "b.txt").write_text("beta here\n")
+    (tmp_path / "c.txt").write_text("gamma only\n")
+
+    be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
+    result = be.grep(["alpha", "beta"], path="/")
+
+    assert result.error is None
+    matched = {Path(m["path"]).name for m in result.matches or []}
+    assert matched == {"a.txt", "b.txt"}
+
+
+def test_grep_multiple_patterns_python_fallback_parity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Python fallback applies the same OR semantics for a pattern list."""
+    (tmp_path / "a.txt").write_text("alpha here\n")
+    (tmp_path / "b.txt").write_text("beta here\n")
+    (tmp_path / "c.txt").write_text("gamma only\n")
+
+    be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
+    monkeypatch.setattr(be, "ripgrep_search", lambda *_a, **_k: (None, False))
+
+    result = be.grep(["alpha", "beta"], path="/")
+
+    assert result.error is None
+    matched = {Path(m["path"]).name for m in result.matches or []}
+    assert matched == {"a.txt", "b.txt"}
+
+
+def test_grep_invalid_pattern_list_returns_error(tmp_path: Path) -> None:
+    """Empty and oversized pattern lists return an error GrepResult, not an exception."""
+    be = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
+
+    assert be.grep([], path="/").error is not None
+    assert be.grep(["x"] * 9, path="/").error is not None
+
+
 def test_grep_ripgrep_glob_with_directory_component(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Regression test for #2732.
 

@@ -42,7 +42,7 @@ from soothe_deepagents.backends.protocol import (
     WriteResult,
     execute_accepts_timeout,
 )
-from soothe_deepagents.backends.utils import _get_backend_read_file_type
+from soothe_deepagents.backends.utils import _get_backend_read_file_type, normalize_grep_patterns
 
 logger = logging.getLogger(__name__)
 
@@ -92,11 +92,11 @@ Uses base64-encoded parameters to avoid shell escaping issues.
 
 
 _GREP_PATH_GLOB_TEMPLATE = """python3 -c "
-import glob, os, base64, sys
+import glob, json, os, base64, sys
 
 search_path = base64.b64decode('{path_b64}').decode('utf-8')
 glob_pat = base64.b64decode('{glob_b64}').decode('utf-8')
-pattern = base64.b64decode('{pattern_b64}').decode('utf-8')
+patterns = json.loads(base64.b64decode('{patterns_json_b64}').decode('utf-8'))
 
 # When the search path is a directory, chdir to it so glob patterns
 # resolve relative to it. When it is a single file, search it directly
@@ -132,7 +132,7 @@ for open_path, display_path in targets:
     try:
         with open(open_path, 'r', encoding='utf-8', errors='ignore') as fh:
             for i, line in enumerate(fh, 1):
-                if pattern in line:
+                if any(p in line for p in patterns):
                     # GNU grep -HnFZ always terminates each record with a
                     # newline, even when the matched line has none. Strip
                     # the line's own trailing newline and add an explicit
@@ -562,12 +562,12 @@ def _check_preflight_result(result: ExecuteResponse, file_path: str) -> WriteRes
     return None
 
 
-def _build_grep_cmd(pattern: str, path: str | None, glob: str | None) -> str:
+def _build_grep_cmd(patterns: list[str], path: str | None, glob: str | None) -> str:
     search_path = shlex.quote(path or ".")
     # `-Z` separates the filename from line data with NUL, so filenames may
     # contain `:` without making the output ambiguous.
     grep_opts = "-rHnFZ"
-    pattern_escaped = shlex.quote(pattern)
+    pattern_args = " ".join(f"-e {shlex.quote(p)}" for p in patterns)
 
     # GNU `grep --include` only matches basenames, so a slash-containing glob
     # like `src/**/*.py` would silently match zero files. Route those to the
@@ -577,15 +577,15 @@ def _build_grep_cmd(pattern: str, path: str | None, glob: str | None) -> str:
     if glob and "/" in glob:
         path_b64 = base64.b64encode((path or ".").encode("utf-8")).decode("ascii")
         glob_b64 = base64.b64encode(glob.encode("utf-8")).decode("ascii")
-        pattern_b64 = base64.b64encode(pattern.encode("utf-8")).decode("ascii")
+        patterns_json_b64 = base64.b64encode(json.dumps(patterns).encode("utf-8")).decode("ascii")
         return _GREP_PATH_GLOB_TEMPLATE.format(
             path_b64=path_b64,
             glob_b64=glob_b64,
-            pattern_b64=pattern_b64,
+            patterns_json_b64=patterns_json_b64,
         )
 
     glob_pattern = f"--include={shlex.quote(glob)}" if glob else ""
-    return f"grep {grep_opts} {glob_pattern} -e {pattern_escaped} {search_path} 2>/dev/null || true"
+    return f"grep {grep_opts} {glob_pattern} {pattern_args} {search_path} 2>/dev/null || true"
 
 
 def _parse_grep_output(result: ExecuteResponse, path: str | None) -> GrepResult:
@@ -1292,14 +1292,16 @@ class BaseSandbox(SandboxBackendProtocol, ABC):
 
     def grep(
         self,
-        pattern: str,
+        pattern: str | list[str],
         path: str | None = None,
         glob: str | None = None,
     ) -> GrepResult:
-        """Search file contents for a literal string using `grep -F`.
+        """Search file contents for literal strings using `grep -F`.
+
+        A line matches when it contains ANY of the patterns.
 
         Args:
-            pattern: Literal string to search for (not a regex).
+            pattern: Literal pattern, or list of literal patterns (OR; not regex).
             path: Directory or file to search in.
 
                 Defaults to `"."`.
@@ -1312,26 +1314,34 @@ class BaseSandbox(SandboxBackendProtocol, ABC):
         Returns:
             `GrepResult` with a list of `GrepMatch` dicts, or `error` on failure.
         """
-        result = self.execute(_build_grep_cmd(pattern, path, glob))
+        try:
+            patterns = normalize_grep_patterns(pattern)
+        except ValueError as e:
+            return GrepResult(error=str(e))
+        result = self.execute(_build_grep_cmd(patterns, path, glob))
         return _parse_grep_output(result, path)
 
     async def agrep(
         self,
-        pattern: str,
+        pattern: str | list[str],
         path: str | None = None,
         glob: str | None = None,
     ) -> GrepResult:
         """Async version of `grep`, delegating to `aexecute` with timeout guard."""
         try:
+            patterns = normalize_grep_patterns(pattern)
+        except ValueError as e:
+            return GrepResult(error=str(e))
+        try:
             result = await asyncio.wait_for(
-                self.aexecute(_build_grep_cmd(pattern, path, glob)),
+                self.aexecute(_build_grep_cmd(patterns, path, glob)),
                 timeout=ASYNC_GREP_TIMEOUT,
             )
         except TimeoutError:
             logger.warning(
                 "agrep timed out after %ds (pattern=%r, path=%r, glob=%r)",
                 ASYNC_GREP_TIMEOUT,
-                pattern,
+                patterns,
                 path,
                 glob,
             )

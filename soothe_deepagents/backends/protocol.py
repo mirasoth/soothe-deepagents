@@ -409,14 +409,15 @@ class BackendProtocol(abc.ABC):  # noqa: B024
 
     def grep(
         self,
-        pattern: str,
+        pattern: str | list[str],
         path: str | None = None,
         glob: str | None = None,
     ) -> "GrepResult":
         """Search for a literal text pattern in files.
 
         Args:
-            pattern: Literal string to search for (NOT regex).
+            pattern: Literal string to search for (NOT regex), or a list of
+                1-8 literal strings to match ANY of them.
 
                 Performs exact substring matching within file content.
 
@@ -455,7 +456,7 @@ class BackendProtocol(abc.ABC):  # noqa: B024
 
     async def agrep(
         self,
-        pattern: str,
+        pattern: str | list[str],
         path: str | None = None,
         glob: str | None = None,
     ) -> "GrepResult":

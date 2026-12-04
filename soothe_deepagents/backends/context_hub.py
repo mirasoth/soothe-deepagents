@@ -274,7 +274,7 @@ class ContextHubBackend(BackendProtocol):
 
     def grep(
         self,
-        pattern: str,
+        pattern: str | list[str],
         path: str | None = None,
         glob: str | None = None,
     ) -> GrepResult:
@@ -287,7 +287,7 @@ class ContextHubBackend(BackendProtocol):
         matches: list[GrepMatch] = []
 
         try:
-            regex = re.compile(pattern)
+            regex = re.compile("|".join(re.escape(p) for p in pattern)) if isinstance(pattern, list) else re.compile(pattern)
         except re.error as e:
             return GrepResult(error=f"Invalid regex pattern: {e}")
 

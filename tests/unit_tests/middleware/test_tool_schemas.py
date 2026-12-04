@@ -1,9 +1,15 @@
 """Unit tests for tool schema validation."""
 
+import pytest
+from langchain.tools import ToolRuntime
 from langchain_core.tools import StructuredTool
+from langgraph.store.memory import InMemoryStore
+from pydantic import ValidationError
 
 from soothe_deepagents.backends.state import StateBackend
-from soothe_deepagents.middleware.filesystem import FilesystemMiddleware
+from soothe_deepagents.backends.store import StoreBackend
+from soothe_deepagents.backends.utils import MAX_GREP_PATTERNS
+from soothe_deepagents.middleware.filesystem import FilesystemMiddleware, GrepSchema
 
 
 class TestFilesystemToolSchemas:
@@ -100,3 +106,59 @@ class TestFilesystemToolSchemas:
         assert path_schema["default"] is None
         assert {"type": "null"} in path_schema["anyOf"]
         assert "backend's default root" in path_schema["description"]
+
+
+class TestGrepSchemaMultiPattern:
+    """`GrepSchema.pattern` accepts a string or a 1-8 entry list of literals."""
+
+    def test_string_accepted(self) -> None:
+        assert GrepSchema(pattern="TODO").pattern == "TODO"
+
+    def test_list_accepted(self) -> None:
+        assert GrepSchema(pattern=["alpha", "beta"]).pattern == ["alpha", "beta"]
+
+    def test_empty_list_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="must not be empty"):
+            GrepSchema(pattern=[])
+
+    def test_over_cap_rejected(self) -> None:
+        with pytest.raises(ValidationError, match=f"at most {MAX_GREP_PATTERNS}"):
+            GrepSchema(pattern=["p"] * (MAX_GREP_PATTERNS + 1))
+
+    def test_empty_entry_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="non-empty string"):
+            GrepSchema(pattern=["alpha", ""])
+
+    def test_schema_advertises_list_form(self) -> None:
+        middleware = FilesystemMiddleware(backend=StateBackend())
+        grep_tool = next(tool for tool in middleware.tools if tool.name == "grep")
+        pattern_schema = grep_tool.tool_call_schema.model_json_schema()["properties"]["pattern"]
+        assert "anyOf" in pattern_schema
+        assert "list" in pattern_schema["description"]
+
+    def test_grep_tool_runs_pattern_list_end_to_end(self) -> None:
+        mem_store = InMemoryStore()
+        for path, content in {
+            "/a.txt": "alpha here\n",
+            "/b.txt": "beta here\n",
+            "/c.txt": "gamma only\n",
+        }.items():
+            mem_store.put(("filesystem",), path, {"content": content, "encoding": "utf-8", "created_at": "", "modified_at": ""})
+        middleware = FilesystemMiddleware(backend=StoreBackend(store=mem_store, namespace=lambda _ctx: ("filesystem",)))
+        grep_tool = next(tool for tool in middleware.tools if tool.name == "grep")
+        runtime = ToolRuntime(state={}, context=None, tool_call_id="call-1", store=None, stream_writer=lambda _: None, config={})
+
+        msg = grep_tool.invoke({"pattern": ["alpha", "beta"], "path": "/", "runtime": runtime})
+
+        assert msg.status != "error"
+        assert "a.txt" in msg.content
+        assert "b.txt" in msg.content
+        assert "c.txt" not in msg.content
+
+    def test_grep_tool_rejects_oversized_pattern_list_at_tool_boundary(self) -> None:
+        middleware = FilesystemMiddleware(backend=StateBackend())
+        grep_tool = next(tool for tool in middleware.tools if tool.name == "grep")
+        runtime = ToolRuntime(state={}, context=None, tool_call_id="call-2", store=None, stream_writer=lambda _: None, config={})
+
+        with pytest.raises(ValidationError):
+            grep_tool.invoke({"pattern": ["p"] * (MAX_GREP_PATTERNS + 1), "path": "/", "runtime": runtime})

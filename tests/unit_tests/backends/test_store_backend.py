@@ -340,6 +340,30 @@ def test_store_backend_grep_literal_search_special_chars(pattern: str, expected_
     assert any(expected_file in m["path"] for m in matches), f"Pattern '{pattern}' not found in {expected_file}"
 
 
+def test_store_backend_grep_multiple_patterns_or_semantics() -> None:
+    """A list pattern matches lines containing ANY entry."""
+    mem_store = InMemoryStore()
+    be = StoreBackend(store=mem_store, namespace=lambda _rt: ("filesystem",))
+    be.write("/a.txt", "alpha here\n")
+    be.write("/b.txt", "beta here\n")
+    be.write("/c.txt", "gamma only\n")
+
+    result = be.grep(["alpha", "beta"], path="/")
+
+    assert result.error is None
+    matched = {m["path"] for m in result.matches or []}
+    assert matched == {"/a.txt", "/b.txt"}
+
+
+def test_store_backend_grep_invalid_pattern_list_returns_error() -> None:
+    """Empty and oversized pattern lists return an error GrepResult."""
+    mem_store = InMemoryStore()
+    be = StoreBackend(store=mem_store, namespace=lambda _rt: ("filesystem",))
+
+    assert be.grep([], path="/").error is not None
+    assert be.grep(["x"] * 9, path="/").error is not None
+
+
 # --- _validate_namespace tests ---
 
 

@@ -24,6 +24,9 @@ MAX_VIDEO_INPUT_BYTES: Final = 1024 * 1024 * 1024
 FileType = Literal["text", "image", "audio", "video", "file"]
 """Classification of a file by extension."""
 
+MAX_GREP_PATTERNS: Final = 8
+"""Upper bound on the pattern-list size accepted by `grep` (OR matching)."""
+
 _EXTENSION_TO_FILE_TYPE: dict[str, FileType] = {
     # Images (https://ai.google.dev/gemini-api/docs/image-understanding)
     ".png": "image",
@@ -812,19 +815,25 @@ def _format_grep_results(
 
 def grep_matches_from_files(
     files: dict[str, Any],
-    pattern: str,
+    pattern: str | list[str],
     path: str | None = None,
     glob: str | None = None,
 ) -> GrepResult:
     """Return structured grep matches from an in-memory files mapping.
 
-    Performs literal text search (not regex).
+    Performs literal text search (not regex); a line matches when it contains
+    ANY of the patterns.
 
     Returns a `GrepResult` with matches on success.
 
     We deliberately do not raise here to keep backends non-throwing in tool
     contexts and preserve user-facing error messages.
     """
+    try:
+        patterns = normalize_grep_patterns(pattern)
+    except ValueError as e:
+        return GrepResult(error=str(e), matches=[])
+
     try:
         normalized_path = _normalize_path(path)
     except ValueError:
@@ -840,7 +849,7 @@ def grep_matches_from_files(
     for file_path, file_data in filtered.items():
         content_str = _normalize_content(file_data)
         for line_num, line in enumerate(content_str.split("\n"), 1):
-            if pattern in line:  # Simple substring search for literal matching
+            if any(p in line for p in patterns):  # Substring search for literal matching
                 matches.append({"path": file_path, "line": int(line_num), "text": line})
     return GrepResult(matches=matches)
 
@@ -882,7 +891,32 @@ def _looks_like_regex(pattern: str) -> bool:
     return bool(_REGEX_SIGNAL_RE.search(pattern))
 
 
-def regex_literal_hint(pattern: str) -> str | None:
+def normalize_grep_patterns(pattern: str | list[str]) -> list[str]:
+    """Normalize a `grep` pattern argument into a non-empty literal list.
+
+    A string becomes a one-entry list; a list must hold 1-8
+    (:data:`MAX_GREP_PATTERNS`) non-empty strings. Line matching is OR across
+    the list.
+
+    Raises:
+        ValueError: On an empty list, an empty or non-string entry, or more
+            than :data:`MAX_GREP_PATTERNS` entries.
+    """
+    patterns = [pattern] if isinstance(pattern, str) else list(pattern)
+    if not patterns:
+        empty_error = "grep pattern must contain at least one pattern"
+        raise ValueError(empty_error)
+    if len(patterns) > MAX_GREP_PATTERNS:
+        cap_error = f"grep accepts at most {MAX_GREP_PATTERNS} patterns; got {len(patterns)}"
+        raise ValueError(cap_error)
+    for entry in patterns:
+        if not isinstance(entry, str) or not entry:
+            entry_error = "grep patterns must be non-empty strings"
+            raise ValueError(entry_error)
+    return patterns
+
+
+def regex_literal_hint(pattern: str | list[str]) -> str | None:
     """Return a hint when a pattern looks like an (unsupported) regex.
 
     `grep` matches literal text, so regex metacharacters are searched verbatim
@@ -890,17 +924,21 @@ def regex_literal_hint(pattern: str) -> str | None:
     itself only inspects the pattern.
 
     Args:
-        pattern: The literal grep pattern to inspect for regex signals.
+        pattern: The literal grep pattern (or pattern list) to inspect.
 
     Returns:
         A one-line hint steering the caller toward literal search, or `None`
-            when the pattern has no regex signals.
+            when no pattern has regex signals.
     """
-    if not _looks_like_regex(pattern):
+    try:
+        patterns = normalize_grep_patterns(pattern)
+    except ValueError:
+        return None
+    if not any(_looks_like_regex(p) for p in patterns):
         return None
     return (
         "Note: grep matches literal text, not regex, so characters like "
         "`|`, `.*`, and `\\.` are searched verbatim. Search for the literal "
-        "text you need instead; for `|` alternation, run a separate search "
-        "per alternative."
+        "text you need instead; for `|` alternation, pass each alternative "
+        "as a separate entry in the pattern list."
     )
