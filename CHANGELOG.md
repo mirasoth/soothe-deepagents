@@ -2,6 +2,14 @@
 
 # Deep Agents Changelog
 
+## [0.8.7] - 2026-12-04
+
+### Added
+- `grep` accepts a list of 1-8 literal patterns (`pattern=["foo", "bar"]`): a line matches when it contains ANY entry, replacing the previous "run a separate grep for each pattern" guidance in the tool description. Applies across all backends: ripgrep (`-e` per pattern), the Python fallback, sandbox GNU grep and path-glob template, and the store/state/composite/context-hub backends. Invalid input (empty list, empty entry, >8 patterns) returns an error `GrepResult`; the tool schema rejects it up front.
+
+### Fixed
+- Sandbox grep path-glob Python template was missing the `json` import, so a multi-pattern grep routed through that template raised `NameError` at runtime instead of searching.
+
 ## [0.8.6] - 2026-08-24
 
 ### Added
